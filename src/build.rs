@@ -486,11 +486,9 @@ pub fn build_cargo() -> Result<(), String> {
 
     let target_dir = tmp.join("target");
     let jobs = env_opt("NIX_BUILD_CORES").unwrap_or_else(|| "4".into());
-    let rustflags = format!(
-        "--remap-path-prefix={}=/build --remap-path-prefix={}=/vendor",
-        tmp.display(),
-        vendor
-    );
+    let wrapper = env::current_exe()
+        .map_err(|e| format!("locating worker: {e}"))?
+        .with_file_name("drvrust-rustc");
 
     // Source stdenv/setup so C compiler, linker, and any nativeBuildInputs/buildInputs
     // setup hooks (e.g. pkg-config) are configured identically to buildRustPackage.
@@ -499,12 +497,14 @@ pub fn build_cargo() -> Result<(), String> {
     script.push_str(&format!("export buildInputs=\"{build_inputs}\"\n"));
     script.push_str(&format!("export nativeBuildInputs=\"{native_inputs}\"\n"));
     script.push_str(&format!("source \"{stdenv}/setup\"\n"));
+    // The seed is derived from this build's `$out`, so it would defeat unit reuse.
+    script.push_str("NIX_CFLAGS_COMPILE=${NIX_CFLAGS_COMPILE/ -frandom-seed=??????????/}\n");
     script.push_str(&format!("cd \"{}\"\n", cargo_root.display()));
     script.push_str(&format!("export RUSTC=\"{rustc}\"\n"));
     script.push_str(&format!("export CARGO_HOME=\"{}\"\n", cargo_home.display()));
     script.push_str(&format!("export CARGO_TARGET_DIR=\"{}\"\n", target_dir.display()));
     script.push_str(&format!("export CARGO_BUILD_JOBS=\"{jobs}\"\n"));
-    script.push_str(&format!("export RUSTFLAGS=\"{rustflags}\"\n"));
+    script.push_str(&format!("export RUSTC_WRAPPER=\"{}\"\n", wrapper.display()));
 
     let mut pkg_flag = String::new();
     if let Some(pkg) = &selected {

@@ -65,6 +65,7 @@ let
       ../src/sha256.rs
       ../src/tar_gz.rs
       ../src/toml.rs
+      ../src/unit.rs
     ];
   };
 
@@ -119,6 +120,7 @@ let
       --remap-path-prefix="${workerSrc}=/src" \
       "${workerSrc}/main.rs" -o "$out/bin/drvrust-worker"
     ln -s drvrust-worker "$out/bin/drvrust-ld"
+    ln -s drvrust-worker "$out/bin/drvrust-rustc"
   '';
 
   workerTests = pkgs.runCommand "drvrust-worker-tests" {

@@ -5,6 +5,7 @@ mod plan;
 mod sha256;
 mod tar_gz;
 mod toml;
+mod unit;
 
 use std::{env, fs, os::unix::fs::symlink, path::Path, process};
 
@@ -17,6 +18,12 @@ fn run() -> Result<(), String> {
             .unwrap_or("");
         if base == "drvrust-ld" {
             return linker::run(&args[1..]);
+        }
+        if base == "drvrust-rustc" {
+            return unit::rustc(&args[1..]);
+        }
+        if base.starts_with("build-script-") {
+            return unit::build_script(arg0);
         }
     }
     let Some(cmd) = args.get(1).map(String::as_str) else {
@@ -36,6 +43,7 @@ fn run() -> Result<(), String> {
         "build-crate" => build::build_crate(),
         "vendor-crates" => build::vendor_crates(),
         "build-cargo" => build::build_cargo(),
+        "internal-unit" => unit::internal(&args[2..]),
         other => Err(format!("unknown drvrust-worker command: {other}")),
     }
 }

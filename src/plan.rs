@@ -844,6 +844,7 @@ fn plan_tier2(
     build_env.insert("outputHashAlgo".into(), "sha256".into());
     build_env.insert("outputHashMode".into(), "recursive".into());
     build_env.insert("system".into(), system.to_owned());
+    build_env.insert("requiredSystemFeatures".into(), "recursive-nix".into());
     build_env.insert("RUSTC".into(), format!("{rustc_slim}/bin/rustc"));
     build_env.insert("CARGO".into(), format!("{cargo}/bin/cargo"));
     build_env.insert("STDENV".into(), stdenv.to_owned());
