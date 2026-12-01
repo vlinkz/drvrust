@@ -1,7 +1,18 @@
 //! Minimal GNU ld wrapper invoked by `rustc -C linker=.../drvrust-ld`.
 //! Eliminates `gcc-15.3.0` (264 MiB NAR / 98.6 MiB compressed) from pure-Rust links.
 
-use std::{env, process::Command};
+use std::{
+    env,
+    ffi::OsStr,
+    fs,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+unsafe extern "C" {
+    fn nice(inc: i32) -> i32;
+}
 
 pub fn run(raw_args: &[String]) -> Result<(), String> {
     let ld = env::var("DRVRUST_LD").map_err(|_| "DRVRUST_LD not set")?;
@@ -104,4 +115,246 @@ pub fn run(raw_args: &[String]) -> Result<(), String> {
         return Err(format!("linker {ld} failed with {status}"));
     }
     Ok(())
+}
+
+/// Downgrades test-only `rustc` invocations (`--test` or test-phase dev-deps)
+/// to `opt-level=0`, disabling LTO and bitcode embedding while leaving shipped
+/// release binaries and production dependencies at full release optimization.
+fn rewrite_test_rustc_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-C" && i + 1 < args.len() {
+            let v = &args[i + 1];
+            if v.starts_with("opt-level=") {
+                out.push("-C".into());
+                out.push("opt-level=0".into());
+                i += 2;
+                continue;
+            }
+            if v == "lto" || v.starts_with("lto=") || v.starts_with("embed-bitcode=") {
+                i += 2;
+                continue;
+            }
+        } else if a.starts_with("-Copt-level=") {
+            out.push("-Copt-level=0".into());
+            i += 1;
+            continue;
+        } else if a == "-Clto" || a.starts_with("-Clto=") || a.starts_with("-Cembed-bitcode=") {
+            i += 1;
+            continue;
+        }
+        out.push(a.clone());
+        i += 1;
+    }
+    out.push("-C".into());
+    out.push("embed-bitcode=no".into());
+    out
+}
+
+fn is_optimized_rustc(args: &[String]) -> bool {
+    let mut optimized = false;
+    let mut i = 0;
+    while i < args.len() {
+        let opt = if args[i] == "-C" && i + 1 < args.len() {
+            let v = args[i + 1].strip_prefix("opt-level=");
+            i += 2;
+            v
+        } else {
+            let v = args[i].strip_prefix("-Copt-level=");
+            i += 1;
+            v
+        };
+        if let Some(level) = opt {
+            optimized = level != "0";
+        }
+    }
+    optimized
+}
+
+pub fn run_rustc_wrapper(raw_args: &[String]) -> Result<(), String> {
+    let (rustc, rustc_args) = raw_args
+        .split_first()
+        .ok_or("drvrust-rustc-wrapper: missing rustc path")?;
+
+    let has_crate = rustc_args.iter().any(|a| a == "--crate-name");
+    let is_test = has_crate
+        && (rustc_args.iter().any(|a| a == "--test")
+            || env::var_os("DRVRUST_FAST_TEST").as_deref() == Some(OsStr::new("1")));
+
+    let is_build_script = rustc_args
+        .windows(2)
+        .any(|w| w[0] == "--crate-name" && w[1].starts_with("build_script_"));
+    let is_bin = rustc_args
+        .windows(2)
+        .any(|w| w[0] == "--crate-type" && w[1] == "bin")
+        || rustc_args.iter().any(|a| a == "--crate-type=bin");
+    let is_proc_macro = rustc_args
+        .windows(2)
+        .any(|w| w[0] == "--crate-type" && w[1] == "proc-macro")
+        || rustc_args.iter().any(|a| a == "--crate-type=proc-macro");
+
+    if has_crate
+        && !is_build_script
+        && !is_bin
+        && env::var_os("DRVRUST_NICE_RUSTC").as_deref() == Some(OsStr::new("1"))
+        && (is_optimized_rustc(rustc_args) || is_proc_macro || is_test)
+    {
+        unsafe {
+            nice(19);
+        }
+    }
+
+    let mut cmd = Command::new(rustc);
+    if is_test {
+        cmd.args(rewrite_test_rustc_args(rustc_args));
+    } else {
+        cmd.args(rustc_args);
+    }
+    let err = cmd.exec();
+    Err(format!("exec {rustc}: {err}"))
+}
+
+fn push_flag_file(out: &mut Vec<String>, path: &Path) {
+    if let Ok(text) = fs::read_to_string(path) {
+        for tok in text.split_whitespace() {
+            out.push(tok.to_owned());
+        }
+    }
+}
+
+/// Fast native C compiler wrapper invoked via `CC=.../drvrust-cc`.
+/// Bypasses Nix's bash `gcc-wrapper` on compile-only (`-c`/`-S`/`-E`) calls
+/// while preserving Nixpkgs include paths (`DRVRUST_CC_CFLAGS` / `libc-cflags` /
+/// `cc-cflags` / `NIX_CFLAGS_COMPILE`) and falling back to `$NIX_CC/bin/gcc` for links.
+pub fn run_cc(raw_args: &[String]) -> Result<(), String> {
+    let is_compile_only = raw_args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "-c" | "-S" | "-E" | "--version" | "-dumpversion" | "-dumpmachine"
+        )
+    });
+    let is_assemble = raw_args.iter().any(|a| a == "-c");
+    let nix_cc = env::var_os("DRVRUST_CC_NIX_CC")
+        .or_else(|| env::var_os("NIX_CC"))
+        .map(PathBuf::from);
+
+    if is_compile_only {
+        let orig_gcc = env::var_os("DRVRUST_CC_ORIG_GCC")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let support = nix_cc.as_ref()?.join("nix-support");
+                let orig = fs::read_to_string(support.join("orig-cc")).ok()?;
+                let p = PathBuf::from(orig.trim()).join("bin/gcc");
+                p.is_file().then_some(p)
+            });
+
+        if let Some(gcc) = orig_gcc {
+            let mut args: Vec<String> = Vec::with_capacity(raw_args.len() + 18);
+            if is_assemble {
+                args.push("-pipe".to_owned());
+            }
+            if let Ok(base_cflags) = env::var("DRVRUST_CC_CFLAGS") {
+                for tok in base_cflags.split_whitespace() {
+                    args.push(tok.to_owned());
+                }
+            } else if let Some(ref wrapper_dir) = nix_cc {
+                let support = wrapper_dir.join("nix-support");
+                push_flag_file(&mut args, &support.join("libc-cflags"));
+                push_flag_file(&mut args, &support.join("cc-cflags"));
+            }
+            if let Ok(cflags) = env::var("NIX_CFLAGS_COMPILE") {
+                for tok in cflags.split_whitespace() {
+                    args.push(tok.to_owned());
+                }
+            }
+            args.extend(raw_args.iter().cloned());
+            let err = Command::new(&gcc).args(&args).exec();
+            return Err(format!("exec {}: {err}", gcc.display()));
+        }
+    }
+
+    let fallback = nix_cc
+        .map(|d| d.join("bin/gcc"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("gcc"));
+    let err = Command::new(&fallback).args(raw_args).exec();
+    Err(format!("exec {}: {err}", fallback.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_test_rustc_args_downgrades_opt_and_strips_lto() {
+        let input: Vec<String> = [
+            "--crate-name",
+            "foo",
+            "--test",
+            "-C",
+            "opt-level=3",
+            "-C",
+            "lto=thin",
+            "-C",
+            "embed-bitcode=yes",
+            "-Ccodegen-units=16",
+            "src/lib.rs",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let got = rewrite_test_rustc_args(&input);
+        assert_eq!(
+            got,
+            vec![
+                "--crate-name",
+                "foo",
+                "--test",
+                "-C",
+                "opt-level=0",
+                "-Ccodegen-units=16",
+                "src/lib.rs",
+                "-C",
+                "embed-bitcode=no",
+            ]
+        );
+    }
+
+    #[test]
+    fn rewrite_test_rustc_args_handles_joined_c_flags() {
+        let input: Vec<String> = [
+            "--crate-name",
+            "bar",
+            "-Copt-level=s",
+            "-Clto=fat",
+            "-Cembed-bitcode=yes",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let got = rewrite_test_rustc_args(&input);
+        assert_eq!(
+            got,
+            vec![
+                "--crate-name",
+                "bar",
+                "-Copt-level=0",
+                "-C",
+                "embed-bitcode=no",
+            ]
+        );
+    }
+
+    #[test]
+    fn is_optimized_rustc_follows_last_opt_level() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert!(!is_optimized_rustc(&s(&["--crate-name", "build_script_main"])));
+        assert!(!is_optimized_rustc(&s(&["-C", "opt-level=0"])));
+        assert!(is_optimized_rustc(&s(&["-C", "opt-level=3"])));
+        assert!(is_optimized_rustc(&s(&["-Copt-level=s"])));
+        assert!(!is_optimized_rustc(&s(&["-C", "opt-level=3", "-Copt-level=0"])));
+    }
 }
