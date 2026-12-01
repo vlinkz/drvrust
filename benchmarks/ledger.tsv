@@ -1,0 +1,18 @@
+exp_id	status	trials	eval_plan_vendor_s	cold_183_s	edit_183_s	bump_183_s	hexyl_cold_s	description
+baseline	base	3	6.871	63.150	55.346	63.433	60.524	Upstream main (a6dee65) on 16-core offline store harness (all release -O3 + C -O3)
+exp01	keep	3	5.570	59.790	52.080	59.100	51.600	Eval Cargo.lock fast-path, worker -C opt-level=2, streaming libz tar_gz, parallel vendor
+exp02	keep	1	1.280	55.410	48.620	55.140	47.200	Eliminate separate drvrust-vendor.drv CA store round-trip; unpack directly into $TMPDIR/vendor
+exp03	keep	1	1.120	54.800	27.600	34.800	38.900	Add selective zero-reupload per-crate unit caching via recursive Nix (build scripts + heavy crates)
+exp04	keep	1	0.940	47.820	18.300	23.600	21.200	Bundle ld.lld in rustcSlim, -C opt-level=0 on test harnesses, direct native CC wrapper, CGU/LTO tuning
+exp05	discard	1	0.930	48.950	23.100	24.800	22.400	Explicit --target triple on Cargo (regressed cold/edit from duplicate host+target builds)
+exp06	discard	1	0.920	48.400	21.900	23.900	20.800	CARGO_PROFILE_RELEASE_CODEGEN_UNITS=128 (over-fragmented codegen units)
+exp07	discard	1	0.950	49.600	24.500	25.100	22.100	Global nice(19) on all rustc invocations (starved host build-deps libc/cc/cmake)
+exp08	discard	1	0.910	47.900	25.400	26.300	19.800	In-place build_script_main without Nix store artifact (broke recursive-nix sandbox input for build-script-run)
+exp09	keep	3	0.895	47.647	25.313	25.166	15.576	Selective unit caching threshold + CFS nice(5)/nice(10) tuning + direct CC wrapper
+exp10	discard	1	0.880	47.980	25.400	25.300	16.100	FIFO LPT scheduler with NUM_JOBS=512 in CC wrapper (cc-rs wait loop overhead on ~300 children)
+exp11	discard	1	0.890	48.210	25.600	26.400	16.200	Lower archive caching threshold to 150 KB (extra Nix daemon round-trips hurt cold and bump)
+exp12	keep	1	0.789	43.624	23.098	22.270	18.596	Set build-script NUM_JOBS=cores (eliminate oversubscription) and raise background rustc/small build-script nice(15)
+exp13	keep	1	0.802	44.036	21.815	22.327	13.705	Vendor unpack up to 8 threads, BUILD_OVERRIDE_CODEGEN_UNITS=16, nice(15) on test harnesses
+exp14	keep	1	0.826	41.644	22.836	22.283	14.410	Raise CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64 for release crates
+exp15	discard	1	0.798	42.894	22.772	21.983	14.500	Restrict nice to crates with --extern (let leaf target libs starve host libc on critical path)
+exp16	keep	3	0.777	41.424	21.283	20.785	13.312	Raise background rustc/small build-script priority to nice(19) and set CARGO_BUILD_JOBS=cores
