@@ -40,4 +40,21 @@ Notes:
 - `checks.x86_64-linux.benchmark`: passed
 - CLI integration tests (7/7) and `--help` output hash verified identical to baseline; `hexyl` output verified identical.
 
-See [`ledger.tsv`](./ledger.tsv) for all 16 kept and discarded experiments.
+## Round 2
+
+Three further changes, measured against the round-1 commit in the same session (3 interleaved trials each, medians, seconds):
+
+| | cold | edit | dep bump | hexyl cold |
+|---|---|---|---|---|
+| Round 1 | 43.13 | 21.33 | 21.69 | 13.56 |
+| Round 2 | 41.62 | 17.71 | 19.62 | 14.99 |
+
+hexyl cold is 1.4s slower (round 1: one run; round 2: median of 14.71, 14.99, 15.74): five more of its crates become units, and `aho-corasick` as a unit delays `regex-automata`, which no longer starts from its metadata.
+
+- More crates cached as units: optimized crates from a 50 kB archive, 250 kB for crates downstream of a cached native build.
+- Build-script C compiles queue for one slot per core in `drvrust-cc` while `cc-rs` spawns ahead, so the longest translation unit starts sooner.
+- Unit derivations set `preferLocalBuild`, which avoids a 5s lock-poll wait Nix can hit after offering a unit to the build hook.
+
+Known issue: one build in several hundred left the outer `nix build` spinning in `registerOutputs` after the builder had finished. Nix 2.34.7 inserts into its set of recursively added paths from one thread per recursive-Nix connection without a lock.
+
+See [`ledger.tsv`](./ledger.tsv) for all 25 kept and discarded experiments.

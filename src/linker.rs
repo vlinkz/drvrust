@@ -2,12 +2,14 @@
 //! Eliminates `gcc-15.3.0` (264 MiB NAR / 98.6 MiB compressed) from pure-Rust links.
 
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsStr,
     fs,
-    os::unix::process::CommandExt,
+    io::{self, Read, Write},
+    os::{fd::FromRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{self, Command},
 };
 
 unsafe extern "C" {
@@ -224,6 +226,63 @@ fn push_flag_file(out: &mut Vec<String>, path: &Path) {
     }
 }
 
+/// The compile slots a unit builder shares with the compiles of its build script.
+struct CcSlots(fs::File, fs::File);
+
+fn cc_slots() -> Option<CcSlots> {
+    let fds = env::var("DRVRUST_CC_SLOTS").ok()?;
+    let (r, w) = fds.split_once(',')?;
+    let open = |fd: &str| Some(unsafe { fs::File::from_raw_fd(fd.parse().ok()?) });
+    Some(CcSlots(open(r)?, open(w)?))
+}
+
+impl CcSlots {
+    /// Runs `cmd` once a slot is free; without usable slots it runs right away.
+    fn run(&mut self, cmd: &mut Command) -> io::Result<process::ExitStatus> {
+        let held = self.0.read_exact(&mut [0]).is_ok();
+        let status = cmd.status();
+        if held {
+            let _ = self.1.write_all(&[0]);
+        }
+        status
+    }
+}
+
+/// Source bytes at which a translation unit is a unity build: it outlasts the
+/// compiles queued before it, so it starts without waiting for a slot.
+const UNITY_BYTES: usize = 2 << 20;
+
+fn is_unity(args: &[String]) -> bool {
+    let source = args.iter().rev().find(|a| {
+        !a.starts_with('-') && Path::new(a).extension().is_some_and(|e| e != "o")
+    });
+    let mut bytes = 0;
+    source.is_some_and(|s| count_source(Path::new(s), &mut BTreeSet::new(), &mut bytes))
+}
+
+/// Adds the size of `path` and of the files it includes by relative path, each
+/// once, to `bytes`. Returns whether that reached `UNITY_BYTES`.
+fn count_source(path: &Path, seen: &mut BTreeSet<PathBuf>, bytes: &mut usize) -> bool {
+    let Ok(path) = fs::canonicalize(path) else {
+        return false;
+    };
+    if !seen.insert(path.clone()) {
+        return false;
+    }
+    let Ok(text) = fs::read(&path) else {
+        return false;
+    };
+    *bytes += text.len();
+    *bytes >= UNITY_BYTES
+        || text.split(|&b| b == b'\n').any(|line| {
+            line.trim_ascii_start()
+                .strip_prefix(b"#include \"")
+                .and_then(|rest| rest.split(|&b| b == b'"').next())
+                .and_then(|name| str::from_utf8(name).ok())
+                .is_some_and(|name| count_source(&path.with_file_name(name), seen, bytes))
+        })
+}
+
 /// Fast native C compiler wrapper invoked via `CC=.../drvrust-cc`.
 /// Bypasses Nix's bash `gcc-wrapper` on compile-only (`-c`/`-S`/`-E`) calls
 /// while preserving Nixpkgs include paths (`DRVRUST_CC_CFLAGS` / `libc-cflags` /
@@ -271,6 +330,14 @@ pub fn run_cc(raw_args: &[String]) -> Result<(), String> {
                 }
             }
             args.extend(raw_args.iter().cloned());
+            if is_assemble
+                && let Some(mut slots) = cc_slots()
+                && !is_unity(raw_args)
+            {
+                let status = slots.run(Command::new(&gcc).args(&args));
+                let status = status.map_err(|e| format!("running {}: {e}", gcc.display()))?;
+                std::process::exit(status.code().unwrap_or(1));
+            }
             let err = Command::new(&gcc).args(&args).exec();
             return Err(format!("exec {}: {err}", gcc.display()));
         }

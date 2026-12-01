@@ -21,6 +21,23 @@ use std::{
 
 unsafe extern "C" {
     fn nice(inc: i32) -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+}
+
+/// How many compiles a build script may have spawned per running one.
+const CC_QUEUE: usize = 32;
+
+/// A pipe holding one byte per compile `drvrust-cc` may run at once, as `read,write` fds.
+fn cc_slots(n: usize) -> Result<String, String> {
+    use std::{io::Write, mem::ManuallyDrop, os::fd::FromRawFd};
+    let mut fds = [0; 2];
+    if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(format!("pipe: {}", io::Error::last_os_error()));
+    }
+    ManuallyDrop::new(unsafe { fs::File::from_raw_fd(fds[1]) })
+        .write_all(&vec![0; n])
+        .map_err(|e| format!("filling compile slots: {e}"))?;
+    Ok(format!("{},{}", fds[0], fds[1]))
 }
 
 // Environment variables that vary per machine or outer build and would defeat reuse.
@@ -63,9 +80,11 @@ const NATIVE_BUILD_EXTERNS: &[&str] = &[
 ];
 
 // Default minimum `.tar.gz` size (bytes) for caching optimized library crates.
-// Tuned for LTO=off / CGU=32 builds so smaller crates keep Cargo rmeta pipelining
-// and don't saturate Nix's max-jobs queue ahead of native C build scripts.
-const DEFAULT_MIN_ARCHIVE_BYTES: u64 = 250_000;
+// Smaller crates are cheaper to recompile than to round-trip through the store.
+const DEFAULT_MIN_ARCHIVE_BYTES: u64 = 50_000;
+// The same for crates downstream of a cached native build. On a cold build these
+// start last, where a unit's loss of Cargo's rmeta pipelining costs the most.
+const LATE_MIN_ARCHIVE_BYTES: u64 = 250_000;
 // Minimum `.tar.gz` size for caching unoptimized (`opt-level=0`) host crates with deps (e.g. `syn`).
 const HOST_MIN_ARCHIVE_BYTES: u64 = 150_000;
 
@@ -369,6 +388,8 @@ impl Unit {
             ("out", &out),
             ("outputHashAlgo", "sha256"),
             ("outputHashMode", "recursive"),
+            // A unit is cheaper to build than to offer to a remote builder first.
+            ("preferLocalBuild", "1"),
             ("system", &system),
         ] {
             drv_env.insert(k.into(), v.into());
@@ -527,6 +548,14 @@ pub fn rustc(argv: &[String]) -> Result<(), String> {
     let has_cached_out_dir = env::var("OUT_DIR")
         .ok()
         .is_some_and(|d| in_store(&d).is_some());
+    let late_marker = |key: &str| deps_meta_dir(target_dir_path).join(format!("{key}.late"));
+    let late = has_cached_out_dir
+        || direct_externs
+            .iter()
+            .any(|(_, p)| dep_stem(p).is_some_and(|key| late_marker(&key).exists()));
+    if late {
+        let _ = fs::write(late_marker(&self_key), "");
+    }
     let should_cache = if is_build_script {
         is_native_build_script(argv, tar_size)
     } else if is_proc_macro {
@@ -537,7 +566,8 @@ pub fn rustc(argv: &[String]) -> Result<(), String> {
         // in-place instead of re-extracting the multi-MB archive again.
         false
     } else if is_optimized {
-        tar_size >= min_archive_bytes() && !direct_externs.is_empty()
+        let min = if late { LATE_MIN_ARCHIVE_BYTES } else { min_archive_bytes() };
+        tar_size >= min && !direct_externs.is_empty()
     } else {
         tar_size >= HOST_MIN_ARCHIVE_BYTES && !direct_externs.is_empty()
     };
@@ -846,7 +876,11 @@ pub fn internal(argv: &[String]) -> Result<(), String> {
         fs::create_dir_all(&dir).map_err(|e| format!("mkdir {dir}: {e}"))?;
         let output = fs::File::create(format!("{out}/output")).map_err(|e| e.to_string())?;
         let cores: usize = env_req("NIX_BUILD_CORES")?.parse().unwrap_or(1);
-        cmd.stdout(output).env("NUM_JOBS", cores.to_string());
+        // cc-rs polls for finished compiles and leaves their slots idle meanwhile.
+        // Let it spawn ahead; drvrust-cc admits `cores` compiles at a time.
+        cmd.stdout(output)
+            .env("NUM_JOBS", (cores * CC_QUEUE).to_string())
+            .env("DRVRUST_CC_SLOTS", cc_slots(cores)?);
         // Keep $TMPDIR out of any compiled C debug info.
         let mut cflags = env::var("NIX_CFLAGS_COMPILE").unwrap_or_default();
         if !cflags.is_empty() {
