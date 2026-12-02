@@ -59,8 +59,10 @@ The unit rule above was narrowed after the table was measured. Against the table
 
 Host crates with dependencies are then cached from 100 kB rather than 150 kB, which adds `cc`, and unoptimized host libraries build at normal priority. Against the commit before it, with the machine about 20% slower (6 interleaved pairs, medians): cold 49.21 → 48.75, edit 17.18 → 16.05, dep bump 22.69 → 22.50. Again only the edit difference exceeds the noise.
 
+At the final commit, in a session where the machine ran faster than for the table above (4 runs, medians): cold 37.84, edit 13.35, dep bump 17.50. The round-1 commit in that session, one run: 37.28 / 20.43 / 18.47. hexyl cold, one run: 20.41, of which 4.8s is an unexplained stall before the doc-test step; its build finished at 13.57.
+
 A unit now clears its output path before building. Nix reuses the path of a unit whose build was killed, and the leftover files made the next build fail.
 
-**Use Nix 2.35 or later.** Nix 2.34 records the paths and outputs added through recursive Nix in sets that each connection's thread modifies without a lock (`RestrictedStore::buildPathsWithResults`, `addDependency`), so units that finish at the same time can corrupt them. On 2.34.7 this ended 3 of about 135 builds in one day: one hang in `registerOutputs`, one segfault, one double free. 2.35.0 guards that state with a lock. The insert happens inside Nix when each unit build completes, outside the control of drvrust.
+**Use Nix 2.35 or later.** Nix 2.34 records the paths and outputs added through recursive Nix in sets that each connection's thread modifies without a lock (`RestrictedStore::buildPathsWithResults`, `addDependency`), so units that finish at the same time can corrupt them. On 2.34.7 this ended 3 of about 135 builds in one day: one hang in `registerOutputs`, one segfault, one double free. A fourth, the same segfault, followed in a later session. 2.35.0 guards that state with a lock. The insert happens inside Nix when each unit build completes, outside the control of drvrust.
 
 See [`ledger.tsv`](./ledger.tsv) for all 30 kept and discarded experiments.
