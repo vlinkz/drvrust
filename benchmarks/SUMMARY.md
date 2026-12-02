@@ -61,4 +61,4 @@ A unit now clears its output path before building. Nix reuses the path of a unit
 
 **Use Nix 2.35 or later.** Nix 2.34 records the paths and outputs added through recursive Nix in sets that each connection's thread modifies without a lock (`RestrictedStore::buildPathsWithResults`, `addDependency`), so units that finish at the same time can corrupt them. On 2.34.7 this ended 3 of about 135 builds in one day: one hang in `registerOutputs`, one segfault, one double free. 2.35.0 guards that state with a lock. The insert happens inside Nix when each unit build completes, outside the control of drvrust.
 
-See [`ledger.tsv`](./ledger.tsv) for all 29 kept and discarded experiments.
+See [`ledger.tsv`](./ledger.tsv) for all 30 kept and discarded experiments.
