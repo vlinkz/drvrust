@@ -155,7 +155,7 @@ fn rewrite_test_rustc_args(args: &[String]) -> Vec<String> {
     out
 }
 
-fn is_optimized_rustc(args: &[String]) -> bool {
+pub fn is_optimized_rustc(args: &[String]) -> bool {
     let mut optimized = false;
     let mut i = 0;
     while i < args.len() {

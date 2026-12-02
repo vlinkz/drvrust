@@ -57,6 +57,8 @@ hexyl cold is 1.4s slower (round 1: one run; round 2: median of 14.71, 14.99, 15
 
 The unit rule above was narrowed after the table was measured. Against the table's round-2 commit, in a later session where the machine ran about 15% slower (4 interleaved pairs, medians): cold 47.56 → 46.44, edit 19.78 → 16.21, dep bump 21.97 → 22.14. Only the edit difference exceeds the noise.
 
+Host crates with dependencies are then cached from 100 kB rather than 150 kB, which adds `cc`, and unoptimized host libraries build at normal priority. Against the commit before it, with the machine about 20% slower (6 interleaved pairs, medians): cold 49.21 → 48.75, edit 17.18 → 16.05, dep bump 22.69 → 22.50. Again only the edit difference exceeds the noise.
+
 A unit now clears its output path before building. Nix reuses the path of a unit whose build was killed, and the leftover files made the next build fail.
 
 **Use Nix 2.35 or later.** Nix 2.34 records the paths and outputs added through recursive Nix in sets that each connection's thread modifies without a lock (`RestrictedStore::buildPathsWithResults`, `addDependency`), so units that finish at the same time can corrupt them. On 2.34.7 this ended 3 of about 135 builds in one day: one hang in `registerOutputs`, one segfault, one double free. 2.35.0 guards that state with a lock. The insert happens inside Nix when each unit build completes, outside the control of drvrust.

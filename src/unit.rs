@@ -82,8 +82,8 @@ const NATIVE_BUILD_EXTERNS: &[&str] = &[
 // Default minimum `.tar.gz` size (bytes) for caching optimized library crates.
 // Smaller crates are cheaper to recompile than to round-trip through the store.
 const DEFAULT_MIN_ARCHIVE_BYTES: u64 = 50_000;
-// Minimum `.tar.gz` size for caching unoptimized (`opt-level=0`) host crates with deps (e.g. `syn`).
-const HOST_MIN_ARCHIVE_BYTES: u64 = 150_000;
+// Minimum `.tar.gz` size for caching unoptimized (`opt-level=0`) host crates with deps (e.g. `syn`, `cc`).
+const HOST_MIN_ARCHIVE_BYTES: u64 = 100_000;
 
 const CRATE_TOKEN: &str = "@DRVRUST_CRATE@";
 const DEPS_TOKEN: &str = "@DRVRUST_DEPS@";
@@ -807,10 +807,14 @@ pub fn internal(argv: &[String]) -> Result<(), String> {
         let is_build_script = argv
             .windows(2)
             .any(|w| w[0] == "--crate-name" && w[1].starts_with("build_script_"));
-        if !is_build_script {
-            // Lower priority of cached Rust library / proc-macro / host-dep compilations
-            // (including tarball extraction) so native C build scripts and their small host
-            // deps aren't starved for CPU.
+        let is_proc_macro = argv
+            .windows(2)
+            .any(|w| w[0] == "--crate-type" && w[1] == "proc-macro");
+        if !is_build_script && (crate::linker::is_optimized_rustc(argv) || is_proc_macro) {
+            // Lower priority of cached optimized-library and proc-macro compilations
+            // (including tarball extraction) so native C build scripts aren't starved for
+            // CPU. Unoptimized host libraries (e.g. `cc`) lead to those scripts and keep
+            // normal priority.
             unsafe {
                 nice(19);
             }
