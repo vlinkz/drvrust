@@ -16,6 +16,22 @@ Notes:
 - Nix evaluation overhead of `drvrust` alone (excluding `nixpkgs` import) is **0.337s** (`0.677s` warm eval minus `0.340s` `nixpkgs` import; Tier-1 plan duration **0.102s**).
 - The 183-crate CLI cold build is bounded below by single-threaded `-O3` compilation of `aws-lc-sys/bcm.c` (~19–20s on this runner), keeping full C `-O3` and Rust release optimization intact.
 
+## Baseline and harness
+
+[`perf-harness.sh`](./perf-harness.sh) is the harness every number here comes from. It needs a private Nix store root seeded with the toolchain and crate archives, and three copies of the 183-crate CLI (base, source edit, dep bump); those fixtures are local and not part of this repository.
+
+Upstream `main` (`a6dee65`), `--trials 3` (5 samples for the two eval rows), seconds:
+
+| Metric | Median | Range |
+|---|---:|---:|
+| Nix eval, warm | 0.694 | [0.684, 0.747] |
+| `nixpkgs` import alone | 0.328 | [0.315, 0.334] |
+| Eval + plan + vendor | 6.871 | [6.798, 6.887] |
+| Cold build | 63.150 | [61.218, 63.329] |
+| Source-edit rebuild | 55.346 | [55.064, 57.129] |
+| Dep bump | 63.433 | [61.363, 66.236] |
+| `hexyl` cold build | 60.524 | [59.052, 60.909] |
+
 ## Kept Changes
 
 1. **Evaluation & Vendoring (`package.nix`, `nix/toolchain.nix`, `src/plan.rs`, `src/tar_gz.rs`, `src/build.rs`)**
@@ -59,7 +75,19 @@ The unit rule above was narrowed after the table was measured. Against the table
 
 Host crates with dependencies are then cached from 100 kB rather than 150 kB, which adds `cc`, and unoptimized host libraries build at normal priority. Against the commit before it, with the machine about 20% slower (6 interleaved pairs, medians): cold 49.21 → 48.75, edit 17.18 → 16.05, dep bump 22.69 → 22.50. Again only the edit difference exceeds the noise.
 
-At the final commit, in a session where the machine ran faster than for the table above (4 runs, medians): cold 37.84, edit 13.35, dep bump 17.50. The round-1 commit in that session, one run: 37.28 / 20.43 / 18.47. hexyl cold, one run: 20.41, of which 4.8s is an unexplained stall before the doc-test step; its build finished at 13.57.
+### Final measurement
+
+Upstream `main` (`a6dee65`) and the final round-2 source, measured one after the other in one session with `perf-harness.sh --trials 2` (median and range, seconds):
+
+| | upstream `main` | round 2 | speedup |
+|---|---:|---:|---:|
+| Eval + plan + vendor | 8.56 [8.06, 9.06] | 0.80 [0.77, 0.82] | 10.8× |
+| Cold build | 59.76 [58.04, 61.47] | 37.71 [37.70, 37.73] | 1.58× |
+| Source-edit rebuild | 48.71 [48.52, 48.90] | 13.38 [12.52, 14.24] | 3.64× |
+| Dep bump | 57.75 [57.61, 57.89] | 17.28 [17.11, 17.45] | 3.34× |
+| `hexyl` cold build | 52.68 [52.53, 52.82] | 13.03 [12.97, 13.08] | 4.04× |
+
+The round-1 commit in that session, one run: cold 37.28, edit 20.43, dep bump 18.47. One earlier `hexyl` run of the same source took 20.41, of which 4.8s was an unexplained stall before the doc-test step.
 
 A unit now clears its output path before building. Nix reuses the path of a unit whose build was killed, and the leftover files made the next build fail.
 

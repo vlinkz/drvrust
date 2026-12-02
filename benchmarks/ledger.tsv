@@ -1,5 +1,5 @@
 exp_id	status	trials	eval_plan_vendor_s	cold_183_s	edit_183_s	bump_183_s	hexyl_cold_s	description
-baseline	base	3	6.871	63.150	55.346	63.433	60.524	Upstream main (a6dee65) on 16-core offline store harness (all release -O3 + C -O3)
+baseline	base	3	6.871	63.150	55.346	63.433	60.524	Upstream main (a6dee65) on 16-core offline store harness (all release -O3 + C -O3); medians of 3 trials, ranges in SUMMARY.md
 exp01	keep	3	5.570	59.790	52.080	59.100	51.600	Eval Cargo.lock fast-path, worker -C opt-level=2, streaming libz tar_gz, parallel vendor
 exp02	keep	1	1.280	55.410	48.620	55.140	47.200	Eliminate separate drvrust-vendor.drv CA store round-trip; unpack directly into $TMPDIR/vendor
 exp03	keep	1	1.120	54.800	27.600	34.800	38.900	Add selective zero-reupload per-crate unit caching via recursive Nix (build scripts + heavy crates)
