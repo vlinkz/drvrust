@@ -51,10 +51,14 @@ Three further changes, measured against the round-1 commit in the same session (
 
 hexyl cold is 1.4s slower (round 1: one run; round 2: median of 14.71, 14.99, 15.74): five more of its crates become units, and `aho-corasick` as a unit delays `regex-automata`, which no longer starts from its metadata.
 
-- More crates cached as units: optimized crates from a 50 kB archive, 250 kB for crates downstream of a cached native build.
+- More crates cached as units: optimized crates from a 50 kB archive. The Rust wrapper of a huge C-source archive (`aws-lc-sys`) and its direct dependents still compile in place, since they start when the longest native build ends.
 - Build-script C compiles queue for one slot per core in `drvrust-cc` while `cc-rs` spawns ahead, so the longest translation unit starts sooner.
 - Unit derivations set `preferLocalBuild`, which avoids a 5s lock-poll wait Nix can hit after offering a unit to the build hook.
 
-Known issue: one build in several hundred left the outer `nix build` spinning in `registerOutputs` after the builder had finished. Nix 2.34.7 inserts into its set of recursively added paths from one thread per recursive-Nix connection without a lock.
+The unit rule above was narrowed after the table was measured. Against the table's round-2 commit, in a later session where the machine ran about 15% slower (4 interleaved pairs, medians): cold 47.56 → 46.44, edit 19.78 → 16.21, dep bump 21.97 → 22.14. Only the edit difference exceeds the noise.
 
-See [`ledger.tsv`](./ledger.tsv) for all 25 kept and discarded experiments.
+A unit now clears its output path before building. Nix reuses the path of a unit whose build was killed, and the leftover files made the next build fail.
+
+**Use Nix 2.35 or later.** Nix 2.34 records the paths and outputs added through recursive Nix in sets that each connection's thread modifies without a lock (`RestrictedStore::buildPathsWithResults`, `addDependency`), so units that finish at the same time can corrupt them. On 2.34.7 this ended 3 of about 135 builds in one day: one hang in `registerOutputs`, one segfault, one double free. 2.35.0 guards that state with a lock. The insert happens inside Nix when each unit build completes, outside the control of drvrust.
+
+See [`ledger.tsv`](./ledger.tsv) for all 29 kept and discarded experiments.

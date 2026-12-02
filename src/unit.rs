@@ -82,9 +82,6 @@ const NATIVE_BUILD_EXTERNS: &[&str] = &[
 // Default minimum `.tar.gz` size (bytes) for caching optimized library crates.
 // Smaller crates are cheaper to recompile than to round-trip through the store.
 const DEFAULT_MIN_ARCHIVE_BYTES: u64 = 50_000;
-// The same for crates downstream of a cached native build. On a cold build these
-// start last, where a unit's loss of Cargo's rmeta pipelining costs the most.
-const LATE_MIN_ARCHIVE_BYTES: u64 = 250_000;
 // Minimum `.tar.gz` size for caching unoptimized (`opt-level=0`) host crates with deps (e.g. `syn`).
 const HOST_MIN_ARCHIVE_BYTES: u64 = 150_000;
 
@@ -548,26 +545,26 @@ pub fn rustc(argv: &[String]) -> Result<(), String> {
     let has_cached_out_dir = env::var("OUT_DIR")
         .ok()
         .is_some_and(|d| in_store(&d).is_some());
+    // The Rust wrapper of a huge C-source archive (e.g. aws-lc-sys) starts when the
+    // longest native build ends, so it and its direct dependents head the tail of a
+    // cold build, where a unit's loss of Cargo's rmeta pipelining costs the most.
+    let wraps_native = has_cached_out_dir && tar_size >= 4_000_000;
     let late_marker = |key: &str| deps_meta_dir(target_dir_path).join(format!("{key}.late"));
-    let late = has_cached_out_dir
+    if wraps_native {
+        let _ = fs::write(late_marker(&self_key), "");
+    }
+    let late = wraps_native
         || direct_externs
             .iter()
             .any(|(_, p)| dep_stem(p).is_some_and(|key| late_marker(&key).exists()));
-    if late {
-        let _ = fs::write(late_marker(&self_key), "");
-    }
     let should_cache = if is_build_script {
         is_native_build_script(argv, tar_size)
     } else if is_proc_macro {
         true
-    } else if has_cached_out_dir && tar_size >= 4_000_000 {
-        // Huge C-source archives (e.g. aws-lc-sys) already cache their expensive
-        // native build via build-script-run.drv; compile the thin Rust FFI wrapper
-        // in-place instead of re-extracting the multi-MB archive again.
+    } else if late {
         false
     } else if is_optimized {
-        let min = if late { LATE_MIN_ARCHIVE_BYTES } else { min_archive_bytes() };
-        tar_size >= min && !direct_externs.is_empty()
+        tar_size >= min_archive_bytes() && !direct_externs.is_empty()
     } else {
         tar_size >= HOST_MIN_ARCHIVE_BYTES && !direct_externs.is_empty()
     };
@@ -787,6 +784,8 @@ pub fn build_script(arg0: &str) -> Result<(), String> {
 /// and runs `argv` (rustc or build-script) the way Cargo would have.
 pub fn internal(argv: &[String]) -> Result<(), String> {
     let out = env_req("out")?;
+    // Nix reuses the output path of a build that was killed, partial files included.
+    let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out).map_err(|e| format!("mkdir {out}: {e}"))?;
     let tmp = PathBuf::from(env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into()));
 
